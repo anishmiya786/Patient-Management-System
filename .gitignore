@@ -1,0 +1,92 @@
+# ==============================================================================
+# Environment & Secrets (NEVER commit secrets or credentials)
+# ==============================================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+secrets/
+
+# ==============================================================================
+# Frontend — Angular / Node.js / TypeScript
+# ==============================================================================
+node_modules/
+.angular/
+.angular/cache/
+frontend/dist/
+frontend/tmp/
+frontend/out-tsc/
+frontend/bazel-out/
+frontend/coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.npm/
+
+# ==============================================================================
+# Backend — Python / Flask / Poetry / Pytest / Alembic
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+env/
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+*.egg-info/
+*.egg
+build/
+dist/
+wheels/
+pip-wheel-metadata/
+instance/
+*.db
+*.sqlite
+*.sqlite3
+
+# ==============================================================================
+# Docker & Local Overrides
+# ==============================================================================
+docker-compose.override.yml
+
+# ==============================================================================
+# Logs & Runtime Artifacts
+# ==============================================================================
+*.log
+logs/
+
+# ==============================================================================
+# IDEs, Editors & Operating System Files
+# ==============================================================================
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.sublime-workspace
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+AGENTS.md
+setup.md
