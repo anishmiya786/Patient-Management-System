@@ -8,14 +8,33 @@ from flask_restx import Api
 from werkzeug.exceptions import HTTPException
 
 from app.config import AppConfig
+from app.exceptions import NotFoundError, ValidationError
+from app.extensions import db
 from app.logging_config import configure_logging
+import app.models  # noqa: F401 — ensure ORM models are registered on metadata
 from app.resources.hello_resource import hello_ns, hello_one_ns, hello_two_ns
+from app.resources.patient_resource import patients_ns
 
 logger = logging.getLogger(__name__)
 
 
+def _validation_error_payload(exc: ValidationError) -> dict[str, Any]:
+    payload: dict[str, Any] = {"message": exc.message}
+    if exc.errors:
+        payload["errors"] = exc.errors
+    return payload
+
+
 def _register_error_handlers(app: Flask, api: Api) -> None:
     """Register centralized JSON exception handlers for Flask and Flask-RESTX."""
+
+    @app.errorhandler(ValidationError)
+    def handle_validation_error(exc: ValidationError) -> tuple[Response, int]:
+        return jsonify(_validation_error_payload(exc)), exc.status_code
+
+    @app.errorhandler(NotFoundError)
+    def handle_not_found_error(exc: NotFoundError) -> tuple[Response, int]:
+        return jsonify({"message": exc.message}), exc.status_code
 
     @app.errorhandler(HTTPException)
     def handle_http_exception(exc: HTTPException) -> tuple[Response, int]:
@@ -27,6 +46,14 @@ def _register_error_handlers(app: Flask, api: Api) -> None:
     def handle_unexpected_exception(exc: Exception) -> tuple[Response, int]:
         logger.exception("Unhandled application error: %s", type(exc).__name__)
         return jsonify({"message": "Internal server error"}), 500
+
+    @api.errorhandler(ValidationError)
+    def handle_api_validation_error(exc: ValidationError) -> tuple[dict[str, Any], int]:
+        return _validation_error_payload(exc), exc.status_code
+
+    @api.errorhandler(NotFoundError)
+    def handle_api_not_found_error(exc: NotFoundError) -> tuple[dict[str, str], int]:
+        return {"message": exc.message}, exc.status_code
 
     @api.errorhandler(HTTPException)
     def handle_api_http_exception(exc: HTTPException) -> tuple[dict[str, Any], int]:
@@ -50,7 +77,12 @@ def create_app(config: AppConfig | None = None) -> Flask:
     app = Flask(__name__)
     app.config["DEBUG"] = app_config.debug
     app.config["TESTING"] = app_config.testing
+    app.config["SQLALCHEMY_DATABASE_URI"] = app_config.database_url
+    app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     app.config["RESTX_MASK_SWAGGER"] = False
+    app.config["RESTX_ERROR_404_HELP"] = False
+
+    db.init_app(app)
 
     CORS(app, resources={r"/*": {"origins": app_config.cors_origins}})
 
@@ -65,6 +97,7 @@ def create_app(config: AppConfig | None = None) -> Flask:
     api.add_namespace(hello_ns, path="/hello")
     api.add_namespace(hello_one_ns, path="/hello-one")
     api.add_namespace(hello_two_ns, path="/hello-two")
+    api.add_namespace(patients_ns, path="/patients")
 
     _register_error_handlers(app, api)
 

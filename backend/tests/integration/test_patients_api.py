@@ -1,0 +1,278 @@
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+from flask.testing import FlaskClient
+
+
+def _past_iso(hours_ago: int = 2) -> str:
+    dt = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0) - timedelta(hours=hours_ago)
+    return dt.isoformat(timespec="seconds")
+
+
+def _future_iso(hours_ahead: int = 24) -> str:
+    dt = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0) + timedelta(hours=hours_ahead)
+    return dt.isoformat(timespec="seconds")
+
+
+def _valid_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "name": "Jane Doe",
+        "age": 42,
+        "notes": "Routine check",
+        "check_datetime": _past_iso(),
+        "blood_group": "AB+",
+    }
+    payload.update(overrides)
+    return payload
+
+
+class TestListAndCreatePatients:
+    def test_get_patients_returns_empty_list_initially(self, client: FlaskClient) -> None:
+        response = client.get("/patients")
+        assert response.status_code == 200
+        assert response.get_json() == []
+
+    def test_post_patient_creates_pending_and_checked_patients(self, client: FlaskClient) -> None:
+        resp1 = client.post("/patients", json=_valid_payload(notes="Routine check"))
+        assert resp1.status_code == 201
+        data1 = resp1.get_json()
+        assert data1 is not None
+        assert set(data1.keys()) == {
+            "id",
+            "name",
+            "age",
+            "notes",
+            "check_datetime",
+            "blood_group",
+            "status",
+            "created_at",
+            "updated_at",
+        }
+        assert data1["status"] == "Pending"
+        assert data1["blood_group"] == "AB+"
+
+        resp2 = client.post(
+            "/patients",
+            json={
+                "name": "John Smith",
+                "age": 35,
+                "notes": "URGENT follow-up",
+                "check_datetime": _past_iso(),
+            },
+        )
+        assert resp2.status_code == 201
+        data2 = resp2.get_json()
+        assert data2 is not None
+        assert data2["status"] == "Checked"
+        assert data2["blood_group"] is None
+
+        list_resp = client.get("/patients")
+        assert list_resp.status_code == 200
+        patients = list_resp.get_json()
+        assert patients is not None
+        assert [p["id"] for p in patients] == [data1["id"], data2["id"]]
+        assert patients[0]["id"] < patients[1]["id"]
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"age": 150},
+            {"age": -3},
+            {"name": ""},
+            {"name": "   "},
+            {"name": "A"},
+            {"name": "J4ne"},
+            {"check_datetime": _future_iso()},
+        ],
+    )
+    def test_post_patient_stores_business_rule_failures_as_failed(
+        self,
+        client: FlaskClient,
+        overrides: dict[str, Any],
+    ) -> None:
+        response = client.post("/patients", json=_valid_payload(**overrides))
+        assert response.status_code == 201
+        data = response.get_json()
+        assert data is not None
+        assert data["status"] == "Failed"
+
+        # Confirm persisted in DB
+        fetched = client.get(f"/patients/{data['id']}")
+        assert fetched.status_code == 200
+        assert fetched.get_json()["status"] == "Failed"
+
+    def test_post_patient_ignores_client_provided_status(self, client: FlaskClient) -> None:
+        resp_failed = client.post(
+            "/patients",
+            json=_valid_payload(age=150, status="Checked"),
+        )
+        assert resp_failed.status_code == 201
+        assert resp_failed.get_json()["status"] == "Failed"
+
+        resp_pending = client.post(
+            "/patients",
+            json=_valid_payload(notes="Normal visit", status="Failed"),
+        )
+        assert resp_pending.status_code == 201
+        assert resp_pending.get_json()["status"] == "Pending"
+
+    def test_post_patient_normalizes_timezone_aware_datetime_to_naive_utc(
+        self,
+        client: FlaskClient,
+    ) -> None:
+        resp = client.post(
+            "/patients",
+            json=_valid_payload(check_datetime="2025-11-10T15:15:00+05:45"),
+        )
+        assert resp.status_code == 201
+        data = resp.get_json()
+        assert data is not None
+        assert data["check_datetime"] == "2025-11-10T09:30:00"
+
+    @pytest.mark.parametrize(
+        ("payload", "expected_error_field"),
+        [
+            (_valid_payload(id=1), "id"),
+            (_valid_payload(id=None), "id"),
+            (_valid_payload(age="abc"), "age"),
+            (_valid_payload(age=True), "age"),
+            (_valid_payload(age=42.5), "age"),
+            (_valid_payload(name=123), "name"),
+            (_valid_payload(check_datetime="not-a-date"), "check_datetime"),
+            (_valid_payload(blood_group="X+"), "blood_group"),
+            (_valid_payload(blood_group=""), "blood_group"),
+            (_valid_payload(notes=123), "notes"),
+            ({"age": 30, "check_datetime": "2025-01-01T10:00:00"}, "name"),
+            ({"name": "Jane", "check_datetime": "2025-01-01T10:00:00"}, "age"),
+            ({"name": "Jane", "age": 30}, "check_datetime"),
+        ],
+    )
+    def test_post_patient_validation_errors_return_400_and_store_nothing(
+        self,
+        client: FlaskClient,
+        payload: dict[str, Any],
+        expected_error_field: str,
+    ) -> None:
+        response = client.post("/patients", json=payload)
+        assert response.status_code == 400
+        body = response.get_json()
+        assert body is not None
+        assert "message" in body
+        assert expected_error_field in body["errors"]
+
+        assert client.get("/patients").get_json() == []
+
+    def test_post_patient_rejects_non_object_json_body(self, client: FlaskClient) -> None:
+        response = client.post("/patients", json=[_valid_payload()])
+        assert response.status_code == 400
+        assert "message" in response.get_json()
+
+
+class TestSinglePatientOperations:
+    def test_get_single_patient_and_404(self, client: FlaskClient) -> None:
+        created = client.post("/patients", json=_valid_payload()).get_json()
+        assert created is not None
+
+        ok_resp = client.get(f"/patients/{created['id']}")
+        assert ok_resp.status_code == 200
+        assert ok_resp.get_json() == created
+
+        missing_resp = client.get("/patients/99999")
+        assert missing_resp.status_code == 404
+        assert "message" in missing_resp.get_json()
+
+    def test_put_patient_full_replace_clears_omitted_optionals_and_recomputes_status(
+        self,
+        client: FlaskClient,
+    ) -> None:
+        created = client.post(
+            "/patients",
+            json=_valid_payload(notes="Urgent check", blood_group="O+"),
+        ).get_json()
+        assert created is not None
+        assert created["status"] == "Checked"
+        patient_id = created["id"]
+
+        # Omit optional fields `notes` and `blood_group`, include ignored fields id/status/timestamps
+        put_resp = client.put(
+            f"/patients/{patient_id}",
+            json={
+                "id": 999,
+                "name": "Jane Updated",
+                "age": 45,
+                "check_datetime": _past_iso(),
+                "status": "Failed",
+                "created_at": "2000-01-01T00:00:00",
+                "updated_at": "2000-01-01T00:00:00",
+            },
+        )
+        assert put_resp.status_code == 200
+        updated = put_resp.get_json()
+        assert updated is not None
+        assert updated["id"] == patient_id
+        assert updated["name"] == "Jane Updated"
+        assert updated["age"] == 45
+        assert updated["notes"] is None
+        assert updated["blood_group"] is None
+        assert updated["status"] == "Pending"
+        assert updated["created_at"] == created["created_at"]
+
+    def test_put_patient_missing_required_field_returns_400_without_modifying_record(
+        self,
+        client: FlaskClient,
+    ) -> None:
+        created = client.post("/patients", json=_valid_payload()).get_json()
+        assert created is not None
+
+        resp = client.put(
+            f"/patients/{created['id']}",
+            json={"name": "Only Name"},
+        )
+        assert resp.status_code == 400
+        body = resp.get_json()
+        assert "age" in body["errors"]
+        assert "check_datetime" in body["errors"]
+
+        unchanged = client.get(f"/patients/{created['id']}").get_json()
+        assert unchanged["name"] == created["name"]
+
+    def test_put_unknown_patient_returns_404(self, client: FlaskClient) -> None:
+        resp = client.put("/patients/99999", json=_valid_payload())
+        assert resp.status_code == 404
+        assert "message" in resp.get_json()
+
+    def test_delete_patient_returns_204_and_404_when_missing(self, client: FlaskClient) -> None:
+        created = client.post("/patients", json=_valid_payload()).get_json()
+        assert created is not None
+
+        del_resp = client.delete(f"/patients/{created['id']}")
+        assert del_resp.status_code == 204
+        assert del_resp.data == b""
+
+        assert client.get(f"/patients/{created['id']}").status_code == 404
+        missing_del = client.delete(f"/patients/{created['id']}")
+        assert missing_del.status_code == 404
+        assert "message" in missing_del.get_json()
+
+
+def test_swagger_documents_patient_crud_endpoints_and_models(client: FlaskClient) -> None:
+    docs_resp = client.get("/docs")
+    assert docs_resp.status_code == 200
+
+    spec_resp = client.get("/swagger.json")
+    assert spec_resp.status_code == 200
+    spec = spec_resp.get_json()
+    assert spec is not None
+
+    assert "/patients" in spec["paths"]
+    assert "get" in spec["paths"]["/patients"]
+    assert "post" in spec["paths"]["/patients"]
+
+    assert "/patients/{patient_id}" in spec["paths"]
+    assert "get" in spec["paths"]["/patients/{patient_id}"]
+    assert "put" in spec["paths"]["/patients/{patient_id}"]
+    assert "delete" in spec["paths"]["/patients/{patient_id}"]
+
+    assert "PatientInput" in spec["definitions"]
+    assert "Patient" in spec["definitions"]

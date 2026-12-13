@@ -1,1 +1,5 @@
-"""Database models package (SQLAlchemy models will be added in the next module)."""
+"""Database models package."""
+
+from app.models.patient import BloodGroup, Patient, PatientStatus
+
+__all__ = ["BloodGroup", "Patient", "PatientStatus"]
