@@ -1,5 +1,6 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, inject } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
+import { PatientStateService } from './core/state/patient-state.service';
 import { NavbarComponent } from './shared/components/navbar/navbar.component';
 import { ToastContainerComponent } from './shared/components/toast-container/toast-container.component';
 
@@ -11,4 +12,10 @@ import { ToastContainerComponent } from './shared/components/toast-container/toa
   styleUrl: './app.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class App {}
+export class App implements OnInit {
+  private readonly patientState = inject(PatientStateService);
+
+  ngOnInit(): void {
+    this.patientState.ensureLoaded();
+  }
+}

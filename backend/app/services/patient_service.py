@@ -4,7 +4,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.exceptions import NotFoundError
+from app.exceptions import NotFoundError, ValidationError
 from app.extensions import db
 from app.models.patient import Patient, PatientStatus, utc_now_naive
 from app.services.status_rules import evaluate_patient_status
@@ -93,3 +93,90 @@ class PatientService:
             raise
 
         logger.info("Patient deleted (id=%s)", patient_id)
+
+    def upsert_batch(self, payload: Any) -> dict[str, list[dict[str, Any]]]:
+        """Batch create/update patients with per-item partial success (REQ-BE-018 to REQ-BE-020)."""
+        if not isinstance(payload, list):
+            raise ValidationError("Request body must be a JSON list of patient items.")
+
+        success: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+
+        for item in payload:
+            if not isinstance(item, dict):
+                failed.append({"item": item, "reason": "Item must be a JSON object."})
+                continue
+
+            raw_id = item.get("id")
+            is_update = raw_id is not None
+
+            if is_update and (isinstance(raw_id, bool) or not isinstance(raw_id, int)):
+                failed.append({"item": item, "reason": "Field 'id' must be an integer."})
+                continue
+
+            existing_patient: Patient | None = None
+            if is_update:
+                existing_patient = db.session.get(Patient, raw_id)
+                if existing_patient is None:
+                    failed.append({"item": item, "reason": "not found"})
+                    continue
+
+            try:
+                validated = validate_patient_payload(item, reject_id=False)
+            except ValidationError as exc:
+                reason = (
+                    "; ".join(exc.errors.values())
+                    if exc.errors
+                    else exc.message
+                )
+                failed.append({"item": item, "reason": reason})
+                continue
+
+            try:
+                with db.session.begin_nested():
+                    if existing_patient is not None:
+                        existing_patient.name = validated.name
+                        existing_patient.age = validated.age
+                        existing_patient.notes = validated.notes
+                        existing_patient.check_datetime = validated.check_datetime
+                        existing_patient.blood_group = validated.blood_group
+                        existing_patient.status = PatientStatus(
+                            evaluate_patient_status(existing_patient)
+                        )
+                        existing_patient.updated_at = utc_now_naive()
+                        target_patient = existing_patient
+                    else:
+                        new_patient = Patient(
+                            name=validated.name,
+                            age=validated.age,
+                            notes=validated.notes,
+                            check_datetime=validated.check_datetime,
+                            blood_group=validated.blood_group,
+                        )
+                        new_patient.status = PatientStatus(
+                            evaluate_patient_status(new_patient)
+                        )
+                        db.session.add(new_patient)
+                        target_patient = new_patient
+
+                    db.session.flush()
+                db.session.commit()
+            except SQLAlchemyError as exc:
+                db.session.rollback()
+                logger.warning(
+                    "Batch upsert DB error skipped item (error=%s)",
+                    type(exc).__name__,
+                )
+                failed.append(
+                    {"item": item, "reason": "Database error while saving patient."}
+                )
+                continue
+
+            success.append(target_patient.to_dict())
+
+        logger.info(
+            "Batch upsert completed (success=%d, failed=%d)",
+            len(success),
+            len(failed),
+        )
+        return {"success": success, "failed": failed}

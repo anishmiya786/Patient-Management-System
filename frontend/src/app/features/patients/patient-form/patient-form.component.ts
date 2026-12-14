@@ -19,10 +19,13 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   BLOOD_GROUPS,
   BloodGroup,
+  Patient,
   PatientInput,
+  PatientStatus,
 } from '../../../core/models/patient.model';
-import { ToastService } from '../../../core/services/toast.service';
+import { ToastService, ToastVariant } from '../../../core/services/toast.service';
 import { PatientStateService } from '../../../core/state/patient-state.service';
+import { parseApiError } from '../../../core/utils/api-error.util';
 
 /**
  * Type-only integer validator (REQ-FE-013).
@@ -38,13 +41,21 @@ function integerValidator(control: AbstractControl): ValidationErrors | null {
 }
 
 function toDatetimeLocalValue(isoString: string): string {
-  // Convert "2026-11-10T09:30:00" -> "2026-11-10T09:30" for <input type="datetime-local">
   return isoString.length >= 16 ? isoString.slice(0, 16) : isoString;
 }
 
 function toIso8601Seconds(datetimeLocal: string): string {
-  // Convert "2026-11-10T09:30" -> "2026-11-10T09:30:00"
   return datetimeLocal.length === 16 ? `${datetimeLocal}:00` : datetimeLocal;
+}
+
+function toastVariantForStatus(status: PatientStatus): ToastVariant {
+  if (status === 'Checked') {
+    return 'success';
+  }
+  if (status === 'Failed') {
+    return 'danger';
+  }
+  return 'warning';
 }
 
 @Component({
@@ -64,7 +75,12 @@ export class PatientFormComponent implements OnInit {
 
   protected readonly bloodGroups = BLOOD_GROUPS;
   protected readonly editPatientId = signal<number | null>(null);
+  protected readonly loading = signal<boolean>(false);
+  protected readonly saving = signal<boolean>(false);
   protected readonly notFound = signal<boolean>(false);
+  protected readonly loadError = signal<string | null>(null);
+  protected readonly submitError = signal<string | null>(null);
+  protected readonly fieldErrorEntries = signal<[string, string][]>([]);
   protected readonly submitted = signal<boolean>(false);
 
   protected readonly isEditMode = computed<boolean>(() => this.editPatientId() !== null);
@@ -90,10 +106,16 @@ export class PatientFormComponent implements OnInit {
     this.route.paramMap
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((params) => {
+        this.submitError.set(null);
+        this.fieldErrorEntries.set([]);
+        this.submitted.set(false);
+
         const rawId = params.get('id');
         if (rawId === null) {
           this.editPatientId.set(null);
           this.notFound.set(false);
+          this.loadError.set(null);
+          this.loading.set(false);
           this.form.reset({
             name: '',
             age: null,
@@ -105,27 +127,24 @@ export class PatientFormComponent implements OnInit {
         }
 
         const parsedId = Number(rawId);
-        const existing =
-          Number.isInteger(parsedId) && parsedId > 0
-            ? this.patientState.getPatientById(parsedId)
-            : undefined;
-
-        if (!existing) {
-          this.editPatientId.set(parsedId);
+        if (!Number.isInteger(parsedId) || parsedId <= 0) {
+          this.editPatientId.set(null);
           this.notFound.set(true);
+          this.loadError.set(null);
+          this.loading.set(false);
           return;
         }
 
-        this.editPatientId.set(existing.id);
-        this.notFound.set(false);
-        this.form.patchValue({
-          name: existing.name,
-          age: existing.age,
-          notes: existing.notes ?? '',
-          check_datetime: toDatetimeLocalValue(existing.check_datetime),
-          blood_group: existing.blood_group ?? '',
-        });
+        this.editPatientId.set(parsedId);
+        this.loadPatientForEdit(parsedId);
       });
+  }
+
+  protected onRetryLoad(): void {
+    const id = this.editPatientId();
+    if (id !== null) {
+      this.loadPatientForEdit(id);
+    }
   }
 
   protected isInvalid(controlName: 'name' | 'age' | 'check_datetime'): boolean {
@@ -134,7 +153,14 @@ export class PatientFormComponent implements OnInit {
   }
 
   protected onSubmit(): void {
+    if (this.saving()) {
+      return;
+    }
+
     this.submitted.set(true);
+    this.submitError.set(null);
+    this.fieldErrorEntries.set([]);
+
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       return;
@@ -153,21 +179,60 @@ export class PatientFormComponent implements OnInit {
       blood_group: raw.blood_group === '' ? null : raw.blood_group,
     };
 
+    this.saving.set(true);
     const currentId = this.editPatientId();
-    if (currentId !== null) {
-      const updated = this.patientState.updatePatient(currentId, payload);
-      if (updated) {
-        this.toastService.show(
-          `Saved (demo mode) — status: ${updated.status}`,
-          updated.status === 'Failed' ? 'danger' : updated.status === 'Checked' ? 'success' : 'warning',
-        );
-        void this.router.navigate(['/patients', updated.id]);
-      }
-      return;
-    }
+    const request$ =
+      currentId !== null
+        ? this.patientState.updatePatient(currentId, payload)
+        : this.patientState.createPatient(payload);
 
-    const created = this.patientState.createPatient(payload);
-    this.toastService.show(`Saved (demo mode) — status: ${created.status}`, 'warning');
-    void this.router.navigate(['/patients', created.id]);
+    request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (saved: Patient) => {
+        this.saving.set(false);
+        this.toastService.show(
+          `Saved — status: ${saved.status}`,
+          toastVariantForStatus(saved.status),
+        );
+        void this.router.navigate(['/patients', saved.id]);
+      },
+      error: (err: unknown) => {
+        this.saving.set(false);
+        const parsed = parseApiError(err, 'Failed to save patient.');
+        this.submitError.set(parsed.message);
+        this.fieldErrorEntries.set(Object.entries(parsed.fieldErrors));
+        this.toastService.show(parsed.message, 'danger');
+      },
+    });
+  }
+
+  private loadPatientForEdit(id: number): void {
+    this.loading.set(true);
+    this.notFound.set(false);
+    this.loadError.set(null);
+
+    this.patientState
+      .getPatient(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (existing) => {
+          this.form.patchValue({
+            name: existing.name,
+            age: existing.age,
+            notes: existing.notes ?? '',
+            check_datetime: toDatetimeLocalValue(existing.check_datetime),
+            blood_group: existing.blood_group ?? '',
+          });
+          this.loading.set(false);
+        },
+        error: (err: unknown) => {
+          const parsed = parseApiError(err, 'Failed to load patient for editing.');
+          this.loading.set(false);
+          if (parsed.status === 404) {
+            this.notFound.set(true);
+          } else {
+            this.loadError.set(parsed.message);
+          }
+        },
+      });
   }
 }

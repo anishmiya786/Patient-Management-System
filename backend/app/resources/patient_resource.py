@@ -123,6 +123,74 @@ validation_error_model = patients_ns.model(
     },
 )
 
+patient_batch_item_model = patients_ns.model(
+    "PatientBatchItem",
+    {
+        "id": fields.Integer(
+            required=False,
+            description="Optional patient ID: present -> update existing; omitted/null -> create new",
+            example=12,
+        ),
+        "name": fields.String(
+            required=True,
+            description="Patient full name",
+            example="Jane Doe",
+        ),
+        "age": fields.Integer(
+            required=True,
+            description="Patient age (integer)",
+            example=42,
+        ),
+        "notes": fields.String(
+            required=False,
+            description="Optional clinical notes",
+            example="Urgent follow-up",
+        ),
+        "check_datetime": fields.String(
+            required=True,
+            description="ISO 8601 check datetime (naive values treated as UTC)",
+            example="2026-11-10T09:30:00",
+        ),
+        "blood_group": fields.String(
+            required=False,
+            enum=BLOOD_GROUP_VALUES,
+            description="Optional blood group",
+            example="AB+",
+        ),
+    },
+)
+
+batch_failed_item_model = patients_ns.model(
+    "BatchFailedItem",
+    {
+        "item": fields.Raw(
+            required=True,
+            description="The input item that failed",
+        ),
+        "reason": fields.String(
+            required=True,
+            description="Reason why the item failed",
+            example="not found",
+        ),
+    },
+)
+
+upsert_batch_response_model = patients_ns.model(
+    "UpsertBatchResult",
+    {
+        "success": fields.List(
+            fields.Nested(patient_response_model),
+            required=True,
+            description="Patients successfully created or updated",
+        ),
+        "failed": fields.List(
+            fields.Nested(batch_failed_item_model),
+            required=True,
+            description="Items that failed validation, lookup, or DB persistence",
+        ),
+    },
+)
+
 
 @patients_ns.route("")
 class PatientListResource(Resource):
@@ -173,3 +241,16 @@ class PatientDetailResource(Resource):
         """Delete a patient by id."""
         patient_service.delete_patient(patient_id)
         return "", 204
+
+
+@patients_ns.route("/upsert-batch")
+class PatientBatchUpsertResource(Resource):
+    @patients_ns.doc("upsert_patients_batch")
+    @patients_ns.expect([patient_batch_item_model], validate=False)
+    @patients_ns.response(200, "Batch upsert completed (supports partial success)", upsert_batch_response_model)
+    @patients_ns.response(400, "Request body is not a JSON list", error_model)
+    def post(self) -> tuple[dict[str, list[dict[str, Any]]], int]:
+        """Batch create/update patients with per-item partial success."""
+        payload = request.get_json(silent=True)
+        result = patient_service.upsert_batch(payload)
+        return result, 200

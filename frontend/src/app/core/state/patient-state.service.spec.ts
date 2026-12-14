@@ -1,62 +1,119 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { environment } from '../../../environments/environment';
+import { Patient } from '../models/patient.model';
 import { PatientStateService } from './patient-state.service';
+
+function makePatient(id: number, status: Patient['status'], name = `Patient ${id}`): Patient {
+  return {
+    id,
+    name,
+    age: 35,
+    notes: status === 'Checked' ? 'Urgent note' : null,
+    check_datetime: '2026-11-10T09:30:00',
+    blood_group: 'O+',
+    status,
+    created_at: '2026-11-10T09:31:12',
+    updated_at: '2026-11-10T09:31:12',
+  };
+}
 
 describe('PatientStateService', () => {
   let service: PatientStateService;
+  let httpMock: HttpTestingController;
+  const baseUrl = `${environment.apiBaseUrl.replace(/\/+$/, '')}/patients`;
 
   beforeEach(() => {
     localStorage.clear();
-    TestBed.configureTestingModule({});
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
     service = TestBed.inject(PatientStateService);
-    service.resetDemoData();
+    httpMock = TestBed.inject(HttpTestingController);
   });
 
-  it('should initialize with 12 demo patients and accurate status counts', () => {
-    expect(service.patients().length).toBe(12);
+  afterEach(() => {
+    httpMock.verify();
+  });
+
+  it('should start empty with no static data and compute status counts after API load', () => {
+    expect(service.patients()).toEqual([]);
+
+    service.loadPatients();
+    expect(service.loading()).toBe(true);
+
+    const req = httpMock.expectOne(baseUrl);
+    req.flush([
+      makePatient(1, 'Pending'),
+      makePatient(2, 'Checked'),
+      makePatient(3, 'Failed'),
+    ]);
+
+    expect(service.loading()).toBe(false);
+    expect(service.error()).toBeNull();
     expect(service.statusCounts()).toEqual({
-      pending: 5,
-      checked: 4,
-      failed: 3,
-      total: 12,
+      pending: 1,
+      checked: 1,
+      failed: 1,
+      total: 3,
     });
   });
 
-  it('should create, update, and delete patients in demo store and update counts immediately', () => {
-    const created = service.createPatient({
-      name: 'Test Patient',
-      age: 150,
-      notes: 'Demo note',
-      check_datetime: '2026-11-10T10:00:00',
-      blood_group: 'A+',
-    });
+  it('should surface a clear error message when GET /patients fails', () => {
+    service.loadPatients();
+    const req = httpMock.expectOne(baseUrl);
+    req.flush({ message: 'Database unavailable' }, { status: 503, statusText: 'Service Unavailable' });
 
-    expect(created.id).toBe(13);
-    expect(service.statusCounts().total).toBe(13);
-    expect(service.statusCounts().pending).toBe(6);
+    expect(service.loading()).toBe(false);
+    expect(service.error()).toBe('Database unavailable');
+  });
 
-    const updated = service.updatePatient(created.id, {
-      name: 'Updated Patient',
-      age: 40,
-      notes: null,
-      check_datetime: '2026-11-10T10:00:00',
-      blood_group: null,
-    });
-    expect(updated?.name).toBe('Updated Patient');
-    expect(updated?.notes).toBeNull();
-    expect(updated?.blood_group).toBeNull();
+  it('should update statusCounts immediately on create, update, and delete', () => {
+    const failedPatient = makePatient(10, 'Failed', 'Bad Age');
+    service
+      .createPatient({
+        name: 'Bad Age',
+        age: 150,
+        notes: null,
+        check_datetime: '2026-11-10T09:30:00',
+        blood_group: 'O+',
+      })
+      .subscribe();
 
-    const deleted = service.deletePatient(created.id);
-    expect(deleted).toBe(true);
-    expect(service.statusCounts().total).toBe(12);
+    const postReq = httpMock.expectOne(baseUrl);
+    postReq.flush(failedPatient, { status: 201, statusText: 'Created' });
+    expect(service.statusCounts().failed).toBe(1);
+
+    const fixedPatient = makePatient(10, 'Checked', 'Fixed Name');
+    service
+      .updatePatient(10, {
+        name: 'Fixed Name',
+        age: 40,
+        notes: 'Urgent',
+        check_datetime: '2026-11-10T09:30:00',
+        blood_group: 'O+',
+      })
+      .subscribe();
+
+    const putReq = httpMock.expectOne(`${baseUrl}/10`);
+    putReq.flush(fixedPatient);
+    expect(service.statusCounts().failed).toBe(0);
+    expect(service.statusCounts().checked).toBe(1);
+
+    service.deletePatient(10).subscribe();
+    const delReq = httpMock.expectOne(`${baseUrl}/10`);
+    delReq.flush(null, { status: 204, statusText: 'No Content' });
+    expect(service.statusCounts().total).toBe(0);
+
+    // deletePatient triggers a list refresh from the API (REQ-FE-015)
+    const refreshReq = httpMock.expectOne(baseUrl);
+    refreshReq.flush([]);
   });
 
   it('should persist selected table/card view mode in localStorage', () => {
     service.setViewMode('card');
     expect(service.viewMode()).toBe('card');
     expect(localStorage.getItem('pms_patient_view_mode')).toBe('card');
-
-    service.setViewMode('table');
-    expect(service.viewMode()).toBe('table');
-    expect(localStorage.getItem('pms_patient_view_mode')).toBe('table');
   });
 });

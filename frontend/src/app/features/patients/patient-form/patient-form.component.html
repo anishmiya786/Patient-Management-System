@@ -9,7 +9,26 @@
     </a>
   </div>
 
-  @if (notFound()) {
+  @if (loading()) {
+    <div class="card border-0 shadow-sm p-5 text-center" role="status" aria-live="polite">
+      <div class="spinner-border text-primary mx-auto mb-3" aria-hidden="true"></div>
+      <p class="text-muted mb-0">Loading patient record...</p>
+    </div>
+  } @else if (loadError()) {
+    <div
+      class="alert alert-danger d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3 shadow-sm"
+      role="alert"
+      data-testid="edit-load-error"
+    >
+      <div class="d-flex align-items-center gap-2">
+        <i class="bi bi-exclamation-triangle-fill fs-5" aria-hidden="true"></i>
+        <span>{{ loadError() }}</span>
+      </div>
+      <button type="button" class="btn btn-sm btn-outline-danger" (click)="onRetryLoad()">
+        <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Retry
+      </button>
+    </div>
+  } @else if (notFound()) {
     <div class="card border-0 shadow-sm p-5 text-center" data-testid="edit-not-found">
       <i class="bi bi-person-x display-4 text-muted mb-3" aria-hidden="true"></i>
       <h1 class="h4 fw-bold mb-2">Patient Not Found (404)</h1>
@@ -32,6 +51,23 @@
           </div>
 
           <div class="card-body p-4">
+            <!-- Backend API / validation error banner (REQ-INT-007) -->
+            @if (submitError()) {
+              <div class="alert alert-danger mb-4" role="alert" data-testid="form-api-error">
+                <div class="d-flex align-items-center gap-2 fw-semibold">
+                  <i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i>
+                  <span>{{ submitError() }}</span>
+                </div>
+                @if (fieldErrorEntries().length > 0) {
+                  <ul class="mb-0 mt-2 ps-3 small">
+                    @for (entry of fieldErrorEntries(); track entry[0]) {
+                      <li><strong>{{ entry[0] }}:</strong> {{ entry[1] }}</li>
+                    }
+                  </ul>
+                }
+              </div>
+            }
+
             <form [formGroup]="form" (ngSubmit)="onSubmit()" novalidate>
               <div class="row g-3">
                 <!-- Name (required string) -->
@@ -77,10 +113,10 @@
                   }
                 </div>
 
-                <!-- Check DateTime (required ISO 8601) -->
+                <!-- Check DateTime (required ISO 8601 UTC) -->
                 <div class="col-12 col-md-6">
                   <label for="checkDatetimeInput" class="form-label fw-medium">
-                    Check Date &amp; Time <span class="text-danger">*</span>
+                    Check Date &amp; Time (UTC) <span class="text-danger">*</span>
                   </label>
                   <input
                     id="checkDatetimeInput"
@@ -126,15 +162,6 @@
                 </div>
               </div>
 
-              <div class="alert alert-light border small text-muted mt-4 mb-0 d-flex align-items-start gap-2">
-                <i class="bi bi-info-circle text-primary mt-1" aria-hidden="true"></i>
-                <span>
-                  Currently running in <strong>static demo mode</strong> (no API call yet).
-                  Client validation only checks required fields and types — business status rules
-                  will be evaluated by the Flask backend once connected.
-                </span>
-              </div>
-
               <div class="d-flex justify-content-end gap-2 mt-4">
                 <a
                   class="btn btn-outline-secondary"
@@ -142,9 +169,19 @@
                 >
                   Cancel
                 </a>
-                <button type="submit" class="btn btn-primary" data-testid="submit-patient-btn">
-                  <i class="bi bi-check2-circle me-1" aria-hidden="true"></i>
-                  {{ isEditMode() ? 'Update Patient' : 'Create Patient' }}
+                <button
+                  type="submit"
+                  class="btn btn-primary"
+                  [disabled]="saving()"
+                  data-testid="submit-patient-btn"
+                >
+                  @if (saving()) {
+                    <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+                    <span>Saving...</span>
+                  } @else {
+                    <i class="bi bi-check2-circle me-1" aria-hidden="true"></i>
+                    <span>{{ isEditMode() ? 'Update Patient' : 'Create Patient' }}</span>
+                  }
                 </button>
               </div>
             </form>

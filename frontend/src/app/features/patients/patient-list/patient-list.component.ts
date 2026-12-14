@@ -14,6 +14,7 @@ import { NgbModal, NgbPagination } from '@ng-bootstrap/ng-bootstrap';
 import { Patient, PatientViewMode } from '../../../core/models/patient.model';
 import { ToastService } from '../../../core/services/toast.service';
 import { PatientStateService } from '../../../core/state/patient-state.service';
+import { parseApiError } from '../../../core/utils/api-error.util';
 import { ConfirmDeleteModalComponent } from '../../../shared/components/confirm-delete-modal/confirm-delete-modal.component';
 import { StatusBadgeComponent } from '../../../shared/components/status-badge/status-badge.component';
 
@@ -144,19 +145,29 @@ export class PatientListComponent implements OnInit {
 
     try {
       const confirmed = (await modalRef.result) as boolean;
-      if (confirmed) {
-        const deleted = this.patientState.deletePatient(patient.id);
-        if (deleted) {
-          this.toastService.show(`Deleted patient "${patient.name}" (demo mode).`, 'info');
+      if (!confirmed) {
+        return;
+      }
+    } catch {
+      return;
+    }
+
+    this.patientState
+      .deletePatient(patient.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toastService.show(`Deleted patient "${patient.name || '#' + patient.id}".`, 'info');
           const adjustedPage = Math.min(this.currentPage(), this.totalPages());
           if (adjustedPage !== this.currentPage()) {
             this.onPageChange(adjustedPage);
           }
-        }
-      }
-    } catch {
-      // Modal dismissed
-    }
+        },
+        error: (err: unknown) => {
+          const parsed = parseApiError(err, 'Failed to delete patient.');
+          this.toastService.show(parsed.message, 'danger');
+        },
+      });
   }
 
   private syncQueryParams(search: string, page: number): void {
