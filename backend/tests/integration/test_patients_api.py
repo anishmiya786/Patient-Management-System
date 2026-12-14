@@ -4,6 +4,8 @@ from typing import Any
 import pytest
 from flask.testing import FlaskClient
 
+from app.config import AppConfig
+
 
 def _past_iso(hours_ago: int = 2) -> str:
     dt = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0) - timedelta(hours=hours_ago)
@@ -377,3 +379,37 @@ class TestServerSideSearchAndPagination:
         body = resp.get_json()
         assert body is not None
         assert expected_field in body["errors"]
+
+
+class TestSecurityAndErrorHandling:
+    def test_security_headers_and_cors_allowlist(self, client: FlaskClient) -> None:
+        allowed = client.get("/patients", headers={"Origin": "http://localhost:4200"})
+        assert allowed.status_code == 200
+        assert allowed.headers.get("Access-Control-Allow-Origin") == "http://localhost:4200"
+        assert allowed.headers.get("X-Content-Type-Options") == "nosniff"
+        assert allowed.headers.get("X-Frame-Options") == "DENY"
+        assert allowed.headers.get("Cache-Control") == "no-store"
+
+        blocked = client.get("/patients", headers={"Origin": "https://evil.example.com"})
+        assert blocked.status_code == 200
+        assert blocked.headers.get("Access-Control-Allow-Origin") is None
+
+    def test_overlong_name_returns_400(self, client: FlaskClient) -> None:
+        resp = client.post("/patients", json=_valid_payload(name="A" * 256))
+        assert resp.status_code == 400
+        assert "name" in resp.get_json()["errors"]
+
+    def test_production_env_forces_debug_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("APP_ENV", "production")
+        monkeypatch.setenv("APP_DEBUG", "true")
+        cfg = AppConfig.from_env(testing=False)
+        assert cfg.debug is False
+
+    def test_unknown_route_and_disallowed_method_return_json(self, client: FlaskClient) -> None:
+        not_found = client.get("/does-not-exist")
+        assert not_found.status_code == 404
+        assert "message" in not_found.get_json()
+
+        not_allowed = client.patch("/patients")
+        assert not_allowed.status_code == 405
+        assert "message" in not_allowed.get_json()

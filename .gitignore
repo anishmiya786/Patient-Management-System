@@ -1,21 +1,31 @@
 # ==============================================================================
-# Environment & Secrets (NEVER commit secrets or credentials)
+# Environment & Secrets (NEVER commit secrets, passwords, or real .env files)
 # ==============================================================================
 .env
 .env.*
+*.env
 !.env.example
+!backend/.env.example
 *.pem
 *.key
 *.crt
 *.p12
+*.p8
 secrets/
+
+# ==============================================================================
+# Local-Only Setup Notes & Workspace Docs (keep locally, never push to GitHub)
+# ==============================================================================
+setup.txt
+setup.md
+AGENTS.md
+docs/
 
 # ==============================================================================
 # Frontend — Angular / Node.js / TypeScript
 # ==============================================================================
 node_modules/
 .angular/
-.angular/cache/
 frontend/dist/
 frontend/tmp/
 frontend/out-tsc/
@@ -27,9 +37,10 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 .npm/
+.vercel/
 
 # ==============================================================================
-# Backend — Python / Flask / Poetry / Pytest / Alembic
+# Backend — Python / Flask / Poetry / Pytest / Alembic / SQLite
 # ==============================================================================
 __pycache__/
 *.py[cod]
@@ -57,6 +68,9 @@ wheels/
 pip-wheel-metadata/
 instance/
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 
@@ -88,8 +102,3 @@ logs/
 .DS_Store
 Thumbs.db
 Desktop.ini
-AGENTS.md
-setup.md
-docs
-/docs
-./docs

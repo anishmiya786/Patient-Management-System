@@ -4,9 +4,9 @@ from alembic import context
 from dotenv import load_dotenv
 from sqlalchemy import engine_from_config, pool
 
-from app.config import AppConfig
-from app.extensions import Base
 import app.models  # noqa: F401 — ensure all SQLAlchemy models are registered
+from app.config import BACKEND_DIR, AppConfig
+from app.extensions import Base
 
 config = context.config
 
@@ -15,7 +15,7 @@ if config.config_file_name is not None:
 
 configured_url = config.get_main_option("sqlalchemy.url")
 if not configured_url:
-    load_dotenv()
+    load_dotenv(BACKEND_DIR / ".env")
     config.set_main_option("sqlalchemy.url", AppConfig.from_env().database_url)
 
 target_metadata = Base.metadata

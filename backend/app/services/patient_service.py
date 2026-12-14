@@ -9,13 +9,37 @@ from app.exceptions import NotFoundError, ValidationError
 from app.extensions import db
 from app.models.patient import Patient, PatientStatus, utc_now_naive
 from app.services.status_rules import evaluate_patient_status
-from app.services.validation import validate_patient_payload
+from app.services.validation import ValidatedPatientInput, validate_patient_payload
 
 logger = logging.getLogger(__name__)
 
 
+def _build_patient(validated: ValidatedPatientInput) -> Patient:
+    """Create a new Patient instance with server-computed status."""
+    patient = Patient(
+        name=validated.name,
+        age=validated.age,
+        notes=validated.notes,
+        check_datetime=validated.check_datetime,
+        blood_group=validated.blood_group,
+    )
+    patient.status = PatientStatus(evaluate_patient_status(patient))
+    return patient
+
+
+def _apply_patient_fields(patient: Patient, validated: ValidatedPatientInput) -> None:
+    """Full replace of the five input fields and recompute status."""
+    patient.name = validated.name
+    patient.age = validated.age
+    patient.notes = validated.notes
+    patient.check_datetime = validated.check_datetime
+    patient.blood_group = validated.blood_group
+    patient.status = PatientStatus(evaluate_patient_status(patient))
+    patient.updated_at = utc_now_naive()
+
+
 class PatientService:
-    """Service layer managing Patient CRUD operations and transactions."""
+    """Service layer managing Patient CRUD, search/pagination, and batch upsert."""
 
     def list_patients(self) -> list[Patient]:
         """Return all patients ordered by id ascending (REQ-BE-013)."""
@@ -30,7 +54,9 @@ class PatientService:
         per_page: int = 5,
     ) -> dict[str, Any]:
         """Server-side search (name/notes) and pagination ordered by id asc (REQ-BONUS-003)."""
-        base_filter = []
+        count_stmt = select(func.count()).select_from(Patient)
+        items_stmt = select(Patient).order_by(Patient.id.asc())
+
         cleaned_search = (search or "").strip()
         if cleaned_search:
             escaped = (
@@ -39,23 +65,16 @@ class PatientService:
                 .replace("_", "\\_")
             )
             pattern = f"%{escaped}%"
-            base_filter.append(
-                or_(
-                    Patient.name.ilike(pattern, escape="\\"),
-                    Patient.notes.ilike(pattern, escape="\\"),
-                )
+            condition = or_(
+                Patient.name.ilike(pattern, escape="\\"),
+                Patient.notes.ilike(pattern, escape="\\"),
             )
-
-        count_stmt = select(func.count()).select_from(Patient)
-        items_stmt = select(Patient).order_by(Patient.id.asc())
-        for condition in base_filter:
             count_stmt = count_stmt.where(condition)
             items_stmt = items_stmt.where(condition)
 
         total = int(db.session.scalar(count_stmt) or 0)
         total_pages = math.ceil(total / per_page) if total > 0 else 0
         offset = (page - 1) * per_page
-
         items = list(db.session.scalars(items_stmt.offset(offset).limit(per_page)).all())
 
         return {
@@ -76,15 +95,7 @@ class PatientService:
     def create_patient(self, payload: Any) -> Patient:
         """Validate input, compute status via rule engine, and persist a new patient."""
         validated = validate_patient_payload(payload, reject_id=True)
-
-        patient = Patient(
-            name=validated.name,
-            age=validated.age,
-            notes=validated.notes,
-            check_datetime=validated.check_datetime,
-            blood_group=validated.blood_group,
-        )
-        patient.status = PatientStatus(evaluate_patient_status(patient))
+        patient = _build_patient(validated)
 
         try:
             db.session.add(patient)
@@ -93,25 +104,14 @@ class PatientService:
             db.session.rollback()
             raise
 
-        logger.info(
-            "Patient created (id=%s, status=%s)",
-            patient.id,
-            patient.status.value,
-        )
+        logger.info("Patient created (id=%s, status=%s)", patient.id, patient.status.value)
         return patient
 
     def update_patient(self, patient_id: int, payload: Any) -> Patient:
         """Full replace of the five input fields and recompute status (REQ-BE-014)."""
         patient = self.get_patient(patient_id)
         validated = validate_patient_payload(payload, reject_id=False)
-
-        patient.name = validated.name
-        patient.age = validated.age
-        patient.notes = validated.notes
-        patient.check_datetime = validated.check_datetime
-        patient.blood_group = validated.blood_group
-        patient.status = PatientStatus(evaluate_patient_status(patient))
-        patient.updated_at = utc_now_naive()
+        _apply_patient_fields(patient, validated)
 
         try:
             db.session.commit()
@@ -119,11 +119,7 @@ class PatientService:
             db.session.rollback()
             raise
 
-        logger.info(
-            "Patient updated (id=%s, status=%s)",
-            patient.id,
-            patient.status.value,
-        )
+        logger.info("Patient updated (id=%s, status=%s)", patient.id, patient.status.value)
         return patient
 
     def delete_patient(self, patient_id: int) -> None:
@@ -153,14 +149,11 @@ class PatientService:
                 continue
 
             raw_id = item.get("id")
-            is_update = raw_id is not None
-
-            if is_update and (isinstance(raw_id, bool) or not isinstance(raw_id, int)):
-                failed.append({"item": item, "reason": "Field 'id' must be an integer."})
-                continue
-
             existing_patient: Patient | None = None
-            if is_update:
+            if raw_id is not None:
+                if isinstance(raw_id, bool) or not isinstance(raw_id, int):
+                    failed.append({"item": item, "reason": "Field 'id' must be an integer."})
+                    continue
                 existing_patient = db.session.get(Patient, raw_id)
                 if existing_patient is None:
                     failed.append({"item": item, "reason": "not found"})
@@ -169,59 +162,27 @@ class PatientService:
             try:
                 validated = validate_patient_payload(item, reject_id=False)
             except ValidationError as exc:
-                reason = (
-                    "; ".join(exc.errors.values())
-                    if exc.errors
-                    else exc.message
-                )
+                reason = "; ".join(exc.errors.values()) if exc.errors else exc.message
                 failed.append({"item": item, "reason": reason})
                 continue
 
             try:
                 with db.session.begin_nested():
                     if existing_patient is not None:
-                        existing_patient.name = validated.name
-                        existing_patient.age = validated.age
-                        existing_patient.notes = validated.notes
-                        existing_patient.check_datetime = validated.check_datetime
-                        existing_patient.blood_group = validated.blood_group
-                        existing_patient.status = PatientStatus(
-                            evaluate_patient_status(existing_patient)
-                        )
-                        existing_patient.updated_at = utc_now_naive()
+                        _apply_patient_fields(existing_patient, validated)
                         target_patient = existing_patient
                     else:
-                        new_patient = Patient(
-                            name=validated.name,
-                            age=validated.age,
-                            notes=validated.notes,
-                            check_datetime=validated.check_datetime,
-                            blood_group=validated.blood_group,
-                        )
-                        new_patient.status = PatientStatus(
-                            evaluate_patient_status(new_patient)
-                        )
-                        db.session.add(new_patient)
-                        target_patient = new_patient
-
+                        target_patient = _build_patient(validated)
+                        db.session.add(target_patient)
                     db.session.flush()
                 db.session.commit()
             except SQLAlchemyError as exc:
                 db.session.rollback()
-                logger.warning(
-                    "Batch upsert DB error skipped item (error=%s)",
-                    type(exc).__name__,
-                )
-                failed.append(
-                    {"item": item, "reason": "Database error while saving patient."}
-                )
+                logger.warning("Batch upsert DB error skipped item (error=%s)", type(exc).__name__)
+                failed.append({"item": item, "reason": "Database error while saving patient."})
                 continue
 
             success.append(target_patient.to_dict())
 
-        logger.info(
-            "Batch upsert completed (success=%d, failed=%d)",
-            len(success),
-            len(failed),
-        )
+        logger.info("Batch upsert completed (success=%d, failed=%d)", len(success), len(failed))
         return {"success": success, "failed": failed}

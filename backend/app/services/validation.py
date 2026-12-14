@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -6,6 +7,10 @@ from app.exceptions import ValidationError
 from app.models.patient import BloodGroup
 
 ALLOWED_BLOOD_GROUPS: frozenset[str] = frozenset(member.value for member in BloodGroup)
+MAX_NAME_LENGTH = 255
+MAX_NOTES_LENGTH = 10_000
+DEFAULT_PER_PAGE = 5
+MAX_PER_PAGE = 100
 
 
 @dataclass(frozen=True)
@@ -42,7 +47,7 @@ def validate_patient_payload(
     """Validate incoming patient JSON payload (REQ-BE-008 through REQ-BE-014).
 
     Distinguishes input validation (HTTP 400) from business status rules (stored as Failed):
-    - Missing required fields or wrong data types raise ValidationError (400).
+    - Missing required fields, wrong data types, or length overflows raise ValidationError (400).
     - Valid types that break status rules (e.g. age=150, name="", future check_datetime)
       pass validation and are evaluated by evaluate_patient_status().
     """
@@ -60,6 +65,8 @@ def validate_patient_payload(
         errors["name"] = "Field 'name' is required."
     elif not isinstance(payload["name"], str):
         errors["name"] = "Field 'name' must be a string."
+    elif len(payload["name"]) > MAX_NAME_LENGTH:
+        errors["name"] = f"Field 'name' must be at most {MAX_NAME_LENGTH} characters."
     else:
         name_val = payload["name"]
 
@@ -87,6 +94,8 @@ def validate_patient_payload(
     if "notes" in payload and payload["notes"] is not None:
         if not isinstance(payload["notes"], str):
             errors["notes"] = "Field 'notes' must be a string or null."
+        elif len(payload["notes"]) > MAX_NOTES_LENGTH:
+            errors["notes"] = f"Field 'notes' must be at most {MAX_NOTES_LENGTH} characters."
         else:
             notes_val = payload["notes"]
 
@@ -116,3 +125,38 @@ def validate_patient_payload(
         check_datetime=check_dt_val,
         blood_group=blood_group_val,
     )
+
+
+def parse_pagination_params(args: Mapping[str, str]) -> tuple[str | None, int, int]:
+    """Validate optional search, page, and per_page query parameters (REQ-BONUS-003)."""
+    errors: dict[str, str] = {}
+    search = args.get("search")
+
+    page = 1
+    raw_page = args.get("page")
+    if raw_page is not None and raw_page != "":
+        try:
+            page = int(raw_page)
+            if page < 1:
+                errors["page"] = "Query parameter 'page' must be an integer >= 1."
+        except ValueError:
+            errors["page"] = "Query parameter 'page' must be an integer >= 1."
+
+    per_page = DEFAULT_PER_PAGE
+    raw_per_page = args.get("per_page")
+    if raw_per_page is not None and raw_per_page != "":
+        try:
+            per_page = int(raw_per_page)
+            if per_page < 1 or per_page > MAX_PER_PAGE:
+                errors["per_page"] = (
+                    f"Query parameter 'per_page' must be an integer between 1 and {MAX_PER_PAGE}."
+                )
+        except ValueError:
+            errors["per_page"] = (
+                f"Query parameter 'per_page' must be an integer between 1 and {MAX_PER_PAGE}."
+            )
+
+    if errors:
+        raise ValidationError("Invalid query parameters.", errors=errors)
+
+    return search, page, per_page

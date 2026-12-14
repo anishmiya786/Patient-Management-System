@@ -2,17 +2,16 @@ import logging
 from typing import Any
 
 from dotenv import load_dotenv
-from flask import Flask, Response, jsonify
+from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 from flask_restx import Api
 from werkzeug.exceptions import HTTPException
 
-from app.config import AppConfig
+import app.models  # noqa: F401 — ensure ORM models are registered on metadata
+from app.config import BACKEND_DIR, AppConfig
 from app.exceptions import NotFoundError, ValidationError
 from app.extensions import db
 from app.logging_config import configure_logging
-import app.models  # noqa: F401 — ensure ORM models are registered on metadata
-from app.resources.hello_resource import hello_ns, hello_one_ns, hello_two_ns
 from app.resources.patient_resource import patients_ns
 
 logger = logging.getLogger(__name__)
@@ -23,6 +22,19 @@ def _validation_error_payload(exc: ValidationError) -> dict[str, Any]:
     if exc.errors:
         payload["errors"] = exc.errors
     return payload
+
+
+def _register_security_headers(app: Flask) -> None:
+    """Apply baseline HTTP security headers on every response."""
+
+    @app.after_request
+    def add_security_headers(response: Response) -> Response:
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if request.path.startswith("/patients"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
 
 def _register_error_handlers(app: Flask, api: Api) -> None:
@@ -69,7 +81,7 @@ def _register_error_handlers(app: Flask, api: Api) -> None:
 
 def create_app(config: AppConfig | None = None) -> Flask:
     """Application factory for the Patient Management System backend."""
-    load_dotenv()
+    load_dotenv(BACKEND_DIR / ".env")
     app_config = config if config is not None else AppConfig.from_env()
 
     configure_logging(app_config.log_level)
@@ -79,26 +91,34 @@ def create_app(config: AppConfig | None = None) -> Flask:
     app.config["TESTING"] = app_config.testing
     app.config["SQLALCHEMY_DATABASE_URI"] = app_config.database_url
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+    app.config["MAX_CONTENT_LENGTH"] = app_config.max_content_length_bytes
     app.config["RESTX_MASK_SWAGGER"] = False
     app.config["RESTX_ERROR_404_HELP"] = False
 
     db.init_app(app)
 
-    CORS(app, resources={r"/*": {"origins": app_config.cors_origins}})
+    CORS(
+        app,
+        resources={
+            r"/*": {
+                "origins": app_config.cors_origins,
+                "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+                "allow_headers": ["Content-Type", "Authorization"],
+            }
+        },
+    )
 
     api = Api(
         app,
         title="Patient Management System API",
-        version="0.1.0",
+        version="1.0.0",
         description="Flask-RESTX REST API for the Patient Management System.",
         doc="/docs",
     )
 
-    api.add_namespace(hello_ns, path="/hello")
-    api.add_namespace(hello_one_ns, path="/hello-one")
-    api.add_namespace(hello_two_ns, path="/hello-two")
     api.add_namespace(patients_ns, path="/patients")
 
+    _register_security_headers(app)
     _register_error_handlers(app, api)
 
     logger.info("Backend application initialized (env=%s)", app_config.app_env)
