@@ -1,0 +1,46 @@
+<nav class="navbar navbar-expand-lg navbar-dark bg-primary shadow-sm sticky-top">
+  <div class="container">
+    <a class="navbar-brand fw-semibold d-flex align-items-center gap-2" routerLink="/patients" (click)="closeMenu()">
+      <i class="bi bi-heart-pulse-fill" aria-hidden="true"></i>
+      <span>Azrach IT - Patient Management</span>
+      <span class="badge bg-light text-primary fw-medium ms-1 demo-badge">Demo UI</span>
+    </a>
+
+    <button class="navbar-toggler" type="button" [attr.aria-expanded]="!isMenuCollapsed()"
+      aria-controls="mainNavbarContent" aria-label="Toggle navigation" (click)="toggleMenu()">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+
+    <div id="mainNavbarContent" class="collapse navbar-collapse" [ngbCollapse]="isMenuCollapsed()">
+      <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+        <li class="nav-item">
+          <a class="nav-link" routerLink="/patients" routerLinkActive="active"
+            [routerLinkActiveOptions]="{ exact: true }" (click)="closeMenu()">
+            <i class="bi bi-people me-1" aria-hidden="true"></i>Patients
+          </a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link" routerLink="/patients/new" routerLinkActive="active" (click)="closeMenu()">
+            <i class="bi bi-person-plus me-1" aria-hidden="true"></i>New Patient
+          </a>
+        </li>
+      </ul>
+
+      <!-- Unrelated live status summary driven by Angular Signals (REQ-FE-019 to REQ-FE-021) -->
+      <div class="d-flex flex-wrap align-items-center gap-2 status-summary" aria-label="Patient status summary">
+        <span class="badge rounded-pill text-bg-warning text-dark px-2 py-1" data-testid="nav-pending-count">
+          <i class="bi bi-clock-fill me-1" aria-hidden="true"></i>
+          Pending: <strong>{{ statusCounts().pending }}</strong>
+        </span>
+        <span class="badge rounded-pill text-bg-success px-2 py-1" data-testid="nav-checked-count">
+          <i class="bi bi-check-circle-fill me-1" aria-hidden="true"></i>
+          Checked: <strong>{{ statusCounts().checked }}</strong>
+        </span>
+        <span class="badge rounded-pill text-bg-danger px-2 py-1" data-testid="nav-failed-count">
+          <i class="bi bi-exclamation-octagon-fill me-1" aria-hidden="true"></i>
+          Failed: <strong>{{ statusCounts().failed }}</strong>
+        </span>
+      </div>
+    </div>
+  </div>
+</nav>
