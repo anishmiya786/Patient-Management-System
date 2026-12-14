@@ -4,6 +4,7 @@ from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_SQLITE_URL = "sqlite:///instance/patients.db"
+VERCEL_SQLITE_URL = "sqlite:////tmp/patients.db"
 DEFAULT_CORS_ORIGINS = ["http://localhost:4200", "http://127.0.0.1:4200"]
 DEFAULT_MAX_CONTENT_MB = 1
 
@@ -69,8 +70,13 @@ class AppConfig:
         elif testing:
             resolved_db_url = "sqlite:///:memory:"
         else:
+            default_url = (
+                VERCEL_SQLITE_URL
+                if os.getenv("VERCEL") == "1"
+                else DEFAULT_SQLITE_URL
+            )
             resolved_db_url = resolve_database_url(
-                os.getenv("DATABASE_URL", DEFAULT_SQLITE_URL)
+                os.getenv("DATABASE_URL", default_url)
             )
 
         app_env = "testing" if testing else os.getenv("APP_ENV", "development").strip().lower()

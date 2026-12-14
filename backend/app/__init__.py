@@ -1,10 +1,14 @@
 import logging
+import os
 from typing import Any
 
+from alembic import command as alembic_command
+from alembic.config import Config as AlembicConfig
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 from flask_restx import Api
+from sqlalchemy import inspect as sa_inspect
 from werkzeug.exceptions import HTTPException
 
 import app.models  # noqa: F401 — ensure ORM models are registered on metadata
@@ -79,6 +83,19 @@ def _register_error_handlers(app: Flask, api: Api) -> None:
         return {"message": "Internal server error"}, 500
 
 
+def _ensure_serverless_migrations(app: Flask, database_url: str) -> None:
+    """Run Alembic migrations automatically on Vercel cold start for ephemeral /tmp SQLite."""
+    with app.app_context():
+        if sa_inspect(db.engine).has_table("patients"):
+            return
+
+        alembic_cfg = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
+        alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
+        alembic_cfg.set_main_option("sqlalchemy.url", database_url)
+        alembic_command.upgrade(alembic_cfg, "head")
+        logger.info("Applied Alembic migrations for serverless environment")
+
+
 def create_app(config: AppConfig | None = None) -> Flask:
     """Application factory for the Patient Management System backend."""
     load_dotenv(BACKEND_DIR / ".env")
@@ -104,9 +121,23 @@ def create_app(config: AppConfig | None = None) -> Flask:
                 "origins": app_config.cors_origins,
                 "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
                 "allow_headers": ["Content-Type", "Authorization"],
+                "max_age": 600,
             }
         },
     )
+
+    @app.get("/")
+    def root_index() -> tuple[Response, int]:
+        return (
+            jsonify(
+                {
+                    "service": "Patient Management System API",
+                    "docs": "/docs",
+                    "patients": "/patients",
+                }
+            ),
+            200,
+        )
 
     api = Api(
         app,
@@ -120,6 +151,9 @@ def create_app(config: AppConfig | None = None) -> Flask:
 
     _register_security_headers(app)
     _register_error_handlers(app, api)
+
+    if os.getenv("VERCEL") == "1" and not app_config.testing:
+        _ensure_serverless_migrations(app, app_config.database_url)
 
     logger.info("Backend application initialized (env=%s)", app_config.app_env)
     return app

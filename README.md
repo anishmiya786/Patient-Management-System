@@ -8,8 +8,11 @@ The backend is the single source of truth: all patient status rules are evaluate
 
 ## Live Deployment (Bonus)
 
-- **Frontend (Vercel):** https://patient-management-system-lake.vercel.app
-  *(Frontend-only deployment; connect to a publicly hosted Flask API by setting `apiBaseUrl` in `frontend/src/environments/environment.ts` and adding the Vercel origin to backend `CORS_ORIGINS`.)*
+- **Frontend Dashboard (Vercel):** https://patient-management-system-lake.vercel.app
+- **Backend REST API (Vercel):** https://patient-management-system-api.vercel.app/patients
+- **Interactive Swagger UI (Vercel):** https://patient-management-system-api.vercel.app/docs
+
+> **Serverless SQLite note:** On Vercel serverless functions, the SQLite database runs at `/tmp/patients.db` (Alembic migrations run automatically on cold start). Because `/tmp` is ephemeral across serverless cold starts, switch `DATABASE_URL` to a managed database (e.g. Neon Postgres or Turso) for durable production persistence, or run locally via `docker compose up --build` (persisted in a named Docker volume).
 
 ---
 
@@ -33,7 +36,8 @@ The backend is the single source of truth: all patient status rules are evaluate
 │   ├── Dockerfile
 │   ├── entrypoint.sh              # Runs alembic upgrade head -> Gunicorn
 │   ├── pyproject.toml & poetry.lock
-│   └── run.py
+│   ├── run.py
+│   └── vercel.json
 ├── frontend/
 │   ├── src/
 │   │   ├── environments/          # Environment-based apiBaseUrl config
@@ -44,8 +48,7 @@ The backend is the single source of truth: all patient status rules are evaluate
 │   ├── Dockerfile                 # Multi-stage Node 24 build + Nginx SPA runtime
 │   ├── nginx.conf                 # SPA fallback (try_files) + security headers
 │   └── vercel.json
-├── docker-compose.yml
-└── docs/
+└── docker-compose.yml
 ```
 
 ---
@@ -146,8 +149,8 @@ npm start
 
 ### Frontend (`frontend/src/environments/`)
 
-- `frontend/src/environments/environment.development.ts` — `apiBaseUrl: 'http://127.0.0.1:5000'`
-- `frontend/src/environments/environment.ts` — `apiBaseUrl: 'http://127.0.0.1:5000'` (overridable at Docker build time via `--build-arg API_BASE_URL=...`)
+- `frontend/src/environments/environment.development.ts` — `apiBaseUrl: 'http://127.0.0.1:5000'` (used by `npm start`)
+- `frontend/src/environments/environment.ts` — `apiBaseUrl: 'https://patient-management-system-api.vercel.app'` (production / Vercel default; automatically overridden to `http://127.0.0.1:5000` in Docker builds via `--build-arg API_BASE_URL=...`)
 
 ---
 
@@ -238,8 +241,9 @@ We chose **Angular Signals** (`PatientStateService` in `frontend/src/app/core/st
 - **Optional server-side search & pagination (`REQ-BONUS-003`):** `GET /patients?search=&page=&per_page=` used by the Angular list view while keeping plain `GET /patients` returning the raw array.
 - **Strict TypeScript (`REQ-BONUS-005`):** `"strict": true`, `"strictTemplates": true`, zero `any` usage.
 - **`docker-compose.yml`:** Single-command orchestration with healthchecks and named volume persistence alongside both standalone Dockerfiles.
-- **Live Vercel frontend deployment:** Deployed at https://patient-management-system-lake.vercel.app.
+- **Live full-stack Vercel deployment (`REQ-BONUS-002`):**
+  - Frontend: https://patient-management-system-lake.vercel.app
+  - Backend API & Swagger UI: https://patient-management-system-api.vercel.app/docs
 
 ### Deliberately Left Out
-- **Batch Import UI screen (`REQ-BONUS-004`):** Prioritized core CRUD, error handling, server-side search/paging, and test coverage; `POST /patients/upsert-batch` is fully implemented, tested, and ready in Swagger + `PatientService`.
-- **Live public backend deployment:** Only the frontend was hosted on Vercel per scope; the full stack runs end-to-end locally or via `docker compose up --build`.
+- **Batch Import UI screen (`REQ-BONUS-004`):** Prioritized core CRUD, error handling, server-side search/paging, live deployment, and test coverage; `POST /patients/upsert-batch` is fully implemented, tested, and ready in Swagger + `PatientService`.
