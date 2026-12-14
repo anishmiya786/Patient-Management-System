@@ -3,8 +3,12 @@ from typing import Any
 from flask import request
 from flask_restx import Namespace, Resource, fields
 
+from app.exceptions import ValidationError
 from app.models.patient import BloodGroup, PatientStatus
 from app.services.patient_service import PatientService
+
+MAX_PER_PAGE = 100
+DEFAULT_PER_PAGE = 5
 
 patient_service = PatientService()
 
@@ -191,15 +195,105 @@ upsert_batch_response_model = patients_ns.model(
     },
 )
 
+paginated_patients_model = patients_ns.model(
+    "PaginatedPatients",
+    {
+        "items": fields.List(
+            fields.Nested(patient_response_model),
+            required=True,
+            description="Patients in the requested page",
+        ),
+        "total": fields.Integer(
+            required=True,
+            description="Total matching patients",
+            example=12,
+        ),
+        "page": fields.Integer(
+            required=True,
+            description="Current 1-based page number",
+            example=1,
+        ),
+        "per_page": fields.Integer(
+            required=True,
+            description="Page size (1-100)",
+            example=5,
+        ),
+        "total_pages": fields.Integer(
+            required=True,
+            description="Total number of pages",
+            example=3,
+        ),
+    },
+)
+
+
+def _parse_pagination_params() -> tuple[str | None, int, int]:
+    """Validate optional search, page, and per_page query parameters."""
+    errors: dict[str, str] = {}
+    search = request.args.get("search", type=str)
+
+    page = 1
+    raw_page = request.args.get("page")
+    if raw_page is not None and raw_page != "":
+        try:
+            page = int(raw_page)
+            if page < 1:
+                errors["page"] = "Query parameter 'page' must be an integer >= 1."
+        except ValueError:
+            errors["page"] = "Query parameter 'page' must be an integer >= 1."
+
+    per_page = DEFAULT_PER_PAGE
+    raw_per_page = request.args.get("per_page")
+    if raw_per_page is not None and raw_per_page != "":
+        try:
+            per_page = int(raw_per_page)
+            if per_page < 1 or per_page > MAX_PER_PAGE:
+                errors["per_page"] = (
+                    f"Query parameter 'per_page' must be an integer between 1 and {MAX_PER_PAGE}."
+                )
+        except ValueError:
+            errors["per_page"] = (
+                f"Query parameter 'per_page' must be an integer between 1 and {MAX_PER_PAGE}."
+            )
+
+    if errors:
+        raise ValidationError("Invalid query parameters.", errors=errors)
+
+    return search, page, per_page
+
 
 @patients_ns.route("")
 class PatientListResource(Resource):
-    @patients_ns.doc("list_patients")
-    @patients_ns.response(200, "List of patients ordered by id ascending", [patient_response_model])
-    def get(self) -> tuple[list[dict[str, Any]], int]:
-        """Return all patients ordered by id ascending."""
-        patients = patient_service.list_patients()
-        return [patient.to_dict() for patient in patients], 200
+    @patients_ns.doc(
+        "list_patients",
+        params={
+            "search": "Optional case-insensitive filter on name or notes (activates paginated response)",
+            "page": "Optional 1-based page number (default 1 when paginated)",
+            "per_page": "Optional page size 1-100 (default 5 when paginated)",
+        },
+    )
+    @patients_ns.response(
+        200,
+        "Plain GET returns Patient[]; with search/page/per_page returns PaginatedPatients",
+        [patient_response_model],
+    )
+    @patients_ns.response(400, "Invalid query parameters", validation_error_model)
+    def get(self) -> tuple[list[dict[str, Any]] | dict[str, Any], int]:
+        """Return all patients (plain GET) or server-side filtered & paginated results."""
+        has_pagination_query = any(
+            param in request.args for param in ("search", "page", "per_page")
+        )
+        if not has_pagination_query:
+            patients = patient_service.list_patients()
+            return [patient.to_dict() for patient in patients], 200
+
+        search, page, per_page = _parse_pagination_params()
+        paginated = patient_service.list_patients_paginated(
+            search=search,
+            page=page,
+            per_page=per_page,
+        )
+        return paginated, 200
 
     @patients_ns.doc("create_patient")
     @patients_ns.expect(patient_input_model, validate=False)

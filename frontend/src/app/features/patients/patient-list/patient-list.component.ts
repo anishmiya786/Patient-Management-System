@@ -11,12 +11,19 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Params, Router, RouterLink } from '@angular/router';
 import { NgbModal, NgbPagination } from '@ng-bootstrap/ng-bootstrap';
+import { EMPTY, Subject, catchError, switchMap } from 'rxjs';
 import { Patient, PatientViewMode } from '../../../core/models/patient.model';
+import { PatientService } from '../../../core/services/patient.service';
 import { ToastService } from '../../../core/services/toast.service';
 import { PatientStateService } from '../../../core/state/patient-state.service';
 import { parseApiError } from '../../../core/utils/api-error.util';
 import { ConfirmDeleteModalComponent } from '../../../shared/components/confirm-delete-modal/confirm-delete-modal.component';
 import { StatusBadgeComponent } from '../../../shared/components/status-badge/status-badge.component';
+
+interface PageRequest {
+  search: string;
+  page: number;
+}
 
 @Component({
   selector: 'app-patient-list',
@@ -27,6 +34,7 @@ import { StatusBadgeComponent } from '../../../shared/components/status-badge/st
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class PatientListComponent implements OnInit {
+  private readonly patientService = inject(PatientService);
   private readonly patientState = inject(PatientStateService);
   private readonly toastService = inject(ToastService);
   private readonly modalService = inject(NgbModal);
@@ -34,43 +42,22 @@ export class PatientListComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
+  private readonly fetchTrigger$ = new Subject<PageRequest>();
+
   protected readonly pageSize = 5;
   protected readonly searchTerm = signal<string>('');
   protected readonly currentPage = signal<number>(1);
+  protected readonly paginatedPatients = signal<Patient[]>([]);
+  protected readonly totalFiltered = signal<number>(0);
+  protected readonly totalPages = signal<number>(1);
+  protected readonly loading = signal<boolean>(true);
+  protected readonly error = signal<string | null>(null);
 
-  protected readonly loading = this.patientState.loading;
-  protected readonly error = this.patientState.error;
   protected readonly viewMode = this.patientState.viewMode;
-  protected readonly allPatients = this.patientState.patients;
-
-  protected readonly filteredPatients = computed<Patient[]>(() => {
-    const query = this.searchTerm().trim().toLowerCase();
-    const list = this.allPatients();
-    if (!query) {
-      return list;
-    }
-
-    return list.filter((patient) => {
-      const nameMatches = patient.name.toLowerCase().includes(query);
-      const notesMatches = (patient.notes ?? '').toLowerCase().includes(query);
-      return nameMatches || notesMatches;
-    });
-  });
-
-  protected readonly totalFiltered = computed<number>(() => this.filteredPatients().length);
-
-  protected readonly totalPages = computed<number>(() =>
-    Math.max(1, Math.ceil(this.totalFiltered() / this.pageSize)),
-  );
 
   protected readonly safeCurrentPage = computed<number>(() =>
-    Math.min(Math.max(1, this.currentPage()), this.totalPages()),
+    Math.min(Math.max(1, this.currentPage()), Math.max(1, this.totalPages())),
   );
-
-  protected readonly paginatedPatients = computed<Patient[]>(() => {
-    const startIndex = (this.safeCurrentPage() - 1) * this.pageSize;
-    return this.filteredPatients().slice(startIndex, startIndex + this.pageSize);
-  });
 
   protected readonly rangeStart = computed<number>(() =>
     this.totalFiltered() === 0 ? 0 : (this.safeCurrentPage() - 1) * this.pageSize + 1,
@@ -81,7 +68,37 @@ export class PatientListComponent implements OnInit {
   );
 
   ngOnInit(): void {
-    this.patientState.loadPatients();
+    this.fetchTrigger$
+      .pipe(
+        switchMap(({ search, page }) => {
+          this.loading.set(true);
+          this.error.set(null);
+
+          return this.patientService
+            .getPatientsPaginated({ search, page, per_page: this.pageSize })
+            .pipe(
+              catchError((err: unknown) => {
+                const parsed = parseApiError(err, 'Failed to load patients.');
+                this.error.set(parsed.message);
+                this.loading.set(false);
+                return EMPTY;
+              }),
+            );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((response) => {
+        if (response.total_pages > 0 && response.page > response.total_pages) {
+          this.onPageChange(response.total_pages);
+          return;
+        }
+
+        this.paginatedPatients.set(response.items);
+        this.totalFiltered.set(response.total);
+        this.totalPages.set(Math.max(1, response.total_pages));
+        this.currentPage.set(response.page);
+        this.loading.set(false);
+      });
 
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -93,6 +110,7 @@ export class PatientListComponent implements OnInit {
         this.searchTerm.set(search);
         this.currentPage.set(page);
         this.patientState.setLastListQuery({ search, page });
+        this.fetchTrigger$.next({ search, page });
       });
   }
 
@@ -122,7 +140,10 @@ export class PatientListComponent implements OnInit {
   }
 
   protected onRetry(): void {
-    this.patientState.loadPatients();
+    this.fetchTrigger$.next({
+      search: this.searchTerm(),
+      page: this.currentPage(),
+    });
   }
 
   protected openPatientDetail(patientId: number): void {
@@ -152,15 +173,18 @@ export class PatientListComponent implements OnInit {
       return;
     }
 
+    const wasOnlyItemOnPage = this.paginatedPatients().length === 1 && this.currentPage() > 1;
+
     this.patientState
       .deletePatient(patient.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.toastService.show(`Deleted patient "${patient.name || '#' + patient.id}".`, 'info');
-          const adjustedPage = Math.min(this.currentPage(), this.totalPages());
-          if (adjustedPage !== this.currentPage()) {
-            this.onPageChange(adjustedPage);
+          if (wasOnlyItemOnPage) {
+            this.onPageChange(this.currentPage() - 1);
+          } else {
+            this.onRetry();
           }
         },
         error: (err: unknown) => {

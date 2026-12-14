@@ -276,3 +276,104 @@ def test_swagger_documents_patient_crud_endpoints_and_models(client: FlaskClient
 
     assert "PatientInput" in spec["definitions"]
     assert "Patient" in spec["definitions"]
+
+
+class TestServerSideSearchAndPagination:
+    def test_plain_get_patients_still_returns_raw_array(self, client: FlaskClient) -> None:
+        for idx in range(7):
+            client.post("/patients", json=_valid_payload(name=f"Patient {chr(65 + idx)}"))
+
+        plain_resp = client.get("/patients")
+        assert plain_resp.status_code == 200
+        plain_body = plain_resp.get_json()
+        assert isinstance(plain_body, list)
+        assert len(plain_body) == 7
+
+    def test_paginated_get_patients_returns_exact_slices_and_metadata(
+        self,
+        client: FlaskClient,
+    ) -> None:
+        for idx in range(7):
+            client.post(
+                "/patients",
+                json=_valid_payload(
+                    name=f"Patient {chr(65 + idx)}",
+                    notes="Urgent cardiology" if idx in {1, 5} else "Routine check",
+                ),
+            )
+
+        page1 = client.get("/patients?page=1&per_page=5").get_json()
+        assert page1 is not None
+        assert len(page1["items"]) == 5
+        assert page1["total"] == 7
+        assert page1["page"] == 1
+        assert page1["per_page"] == 5
+        assert page1["total_pages"] == 2
+        assert [p["name"] for p in page1["items"]] == [
+            "Patient A",
+            "Patient B",
+            "Patient C",
+            "Patient D",
+            "Patient E",
+        ]
+
+        page2 = client.get("/patients?page=2&per_page=5").get_json()
+        assert page2 is not None
+        assert len(page2["items"]) == 2
+        assert page2["total"] == 7
+        assert page2["page"] == 2
+        assert [p["name"] for p in page2["items"]] == ["Patient F", "Patient G"]
+
+        empty_page = client.get("/patients?page=99&per_page=5").get_json()
+        assert empty_page is not None
+        assert empty_page["items"] == []
+        assert empty_page["total"] == 7
+        assert empty_page["total_pages"] == 2
+
+    def test_server_side_search_filters_by_name_and_notes_and_escapes_wildcards(
+        self,
+        client: FlaskClient,
+    ) -> None:
+        client.post("/patients", json=_valid_payload(name="Jane Doe", notes="Routine"))
+        client.post("/patients", json=_valid_payload(name="Maya Gurung", notes="Cardiology review"))
+        client.post("/patients", json=_valid_payload(name="John Smith", notes="100% recovery"))
+
+        by_name = client.get("/patients?search=JANE&page=1&per_page=5").get_json()
+        assert by_name is not None
+        assert by_name["total"] == 1
+        assert by_name["items"][0]["name"] == "Jane Doe"
+
+        by_notes = client.get("/patients?search=cardiology").get_json()
+        assert by_notes is not None
+        assert by_notes["total"] == 1
+        assert by_notes["items"][0]["name"] == "Maya Gurung"
+        assert by_notes["per_page"] == 5
+
+        # Literal '%' should match ONLY the record containing '%', not act as a SQL wildcard
+        wildcard = client.get("/patients?search=%25").get_json()
+        assert wildcard is not None
+        assert wildcard["total"] == 1
+        assert wildcard["items"][0]["name"] == "John Smith"
+
+    @pytest.mark.parametrize(
+        ("query", "expected_field"),
+        [
+            ("page=0", "page"),
+            ("page=-1", "page"),
+            ("page=abc", "page"),
+            ("per_page=0", "per_page"),
+            ("per_page=101", "per_page"),
+            ("per_page=xyz", "per_page"),
+        ],
+    )
+    def test_invalid_pagination_query_params_return_400(
+        self,
+        client: FlaskClient,
+        query: str,
+        expected_field: str,
+    ) -> None:
+        resp = client.get(f"/patients?{query}")
+        assert resp.status_code == 400
+        body = resp.get_json()
+        assert body is not None
+        assert expected_field in body["errors"]

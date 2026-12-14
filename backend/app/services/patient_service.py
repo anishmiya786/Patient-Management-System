@@ -1,7 +1,8 @@
 import logging
+import math
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.exceptions import NotFoundError, ValidationError
@@ -20,6 +21,50 @@ class PatientService:
         """Return all patients ordered by id ascending (REQ-BE-013)."""
         stmt = select(Patient).order_by(Patient.id.asc())
         return list(db.session.scalars(stmt).all())
+
+    def list_patients_paginated(
+        self,
+        *,
+        search: str | None = None,
+        page: int = 1,
+        per_page: int = 5,
+    ) -> dict[str, Any]:
+        """Server-side search (name/notes) and pagination ordered by id asc (REQ-BONUS-003)."""
+        base_filter = []
+        cleaned_search = (search or "").strip()
+        if cleaned_search:
+            escaped = (
+                cleaned_search.replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            pattern = f"%{escaped}%"
+            base_filter.append(
+                or_(
+                    Patient.name.ilike(pattern, escape="\\"),
+                    Patient.notes.ilike(pattern, escape="\\"),
+                )
+            )
+
+        count_stmt = select(func.count()).select_from(Patient)
+        items_stmt = select(Patient).order_by(Patient.id.asc())
+        for condition in base_filter:
+            count_stmt = count_stmt.where(condition)
+            items_stmt = items_stmt.where(condition)
+
+        total = int(db.session.scalar(count_stmt) or 0)
+        total_pages = math.ceil(total / per_page) if total > 0 else 0
+        offset = (page - 1) * per_page
+
+        items = list(db.session.scalars(items_stmt.offset(offset).limit(per_page)).all())
+
+        return {
+            "items": [patient.to_dict() for patient in items],
+            "total": total,
+            "page": page,
+            "per_page": per_page,
+            "total_pages": total_pages,
+        }
 
     def get_patient(self, patient_id: int) -> Patient:
         """Return a single patient by id or raise NotFoundError (REQ-BE-016)."""

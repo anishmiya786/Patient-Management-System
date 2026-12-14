@@ -35,6 +35,14 @@ export interface UpsertBatchResult {
   failed: { item: Partial<PatientInput> & { id?: number }; reason: string }[];
 }
 
+export interface PaginatedPatients {
+  items: Patient[];
+  total: number;
+  page: number;
+  per_page: number;
+  total_pages: number;
+}
+
 export interface PatientStatusCounts {
   pending: number;
   checked: number;

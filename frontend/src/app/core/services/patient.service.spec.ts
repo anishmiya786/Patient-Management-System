@@ -45,6 +45,25 @@ describe('PatientService', () => {
     expect(result).toEqual([MOCK_PATIENT]);
   });
 
+  it('should GET paginated and filtered patients using query parameters', () => {
+    let paginatedTotal = 0;
+    service
+      .getPatientsPaginated({ search: 'jane', page: 2, per_page: 5 })
+      .subscribe((res) => (paginatedTotal = res.total));
+
+    const req = httpMock.expectOne(`${baseUrl}?page=2&per_page=5&search=jane`);
+    expect(req.request.method).toBe('GET');
+    req.flush({
+      items: [MOCK_PATIENT],
+      total: 6,
+      page: 2,
+      per_page: 5,
+      total_pages: 2,
+    });
+
+    expect(paginatedTotal).toBe(6);
+  });
+
   it('should GET, POST, PUT, and DELETE individual patients', () => {
     const input: PatientInput = {
       name: 'Jane Doe',

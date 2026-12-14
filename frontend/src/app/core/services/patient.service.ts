@@ -1,8 +1,9 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import {
+  PaginatedPatients,
   Patient,
   PatientInput,
   UpsertBatchResult,
@@ -19,6 +20,23 @@ export class PatientService {
 
   getPatients(): Observable<Patient[]> {
     return this.http.get<Patient[]>(this.patientsUrl);
+  }
+
+  getPatientsPaginated(options: {
+    search?: string;
+    page: number;
+    per_page: number;
+  }): Observable<PaginatedPatients> {
+    let params = new HttpParams()
+      .set('page', String(options.page))
+      .set('per_page', String(options.per_page));
+
+    const trimmed = (options.search ?? '').trim();
+    if (trimmed.length > 0) {
+      params = params.set('search', trimmed);
+    }
+
+    return this.http.get<PaginatedPatients>(this.patientsUrl, { params });
   }
 
   getPatient(id: number): Observable<Patient> {
